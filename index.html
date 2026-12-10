@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="mn">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Хуруун буу — гарын дохиогоор буудах 3D тоглоом</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230c0820'/%3E%3Ccircle cx='32' cy='32' r='16' fill='none' stroke='%234df3ff' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='4' fill='%23ff3df0'/%3E%3C/svg%3E"
+    />
+  </head>
+  <body data-state="menu">
+    <canvas id="scene"></canvas>
+    <div id="danger"></div>
+    <div id="damage"></div>
+
+    <!-- In-game HUD -->
+    <div id="hud">
+      <div class="hud-block hud-score">
+        <span class="hud-label">Оноо</span>
+        <span id="score" class="hud-value">0</span>
+        <div id="combo" class="combo">
+          <b id="combo-mult">×1</b>
+          <span id="combo-count">Комбо</span>
+          <i class="bar"><i id="combo-fill"></i></i>
+        </div>
+      </div>
+
+      <div class="hud-block hud-wave">
+        <span id="wave-label" class="hud-label">Давалгаа 1</span>
+        <i class="bar"><i id="wave-fill"></i></i>
+        <div id="boss" hidden>
+          <span>Титан</span>
+          <i class="bar"><i id="boss-fill"></i></i>
+        </div>
+      </div>
+
+      <div class="hud-block hud-lives">
+        <span class="hud-label">Амь</span>
+        <div id="lives"></div>
+      </div>
+    </div>
+
+    <div id="banner"><strong></strong><span></span></div>
+    <div id="popups"></div>
+    <div id="hint">Гараа камерт харуулна уу</div>
+
+    <!-- Webcam preview with the tracked hand skeleton -->
+    <aside id="cam-panel" hidden>
+      <div class="cam-frame">
+        <video id="cam" playsinline muted></video>
+        <canvas id="cam-overlay"></canvas>
+      </div>
+      <div id="cam-status">Гар хайж байна…</div>
+    </aside>
+
+    <div id="corner">
+      <button id="btn-sound" type="button" title="Дуу (M)">Дуу: асаалттай</button>
+      <button id="btn-pause" type="button" title="Түр зогсоох (P)">Түр зогсоох</button>
+    </div>
+
+    <!-- Start screen -->
+    <section id="menu" class="screen">
+      <div class="panel">
+        <p class="eyebrow">Гарын дохиогоор удирддаг 3D буудлага</p>
+        <h1>Хуруун буу</h1>
+
+        <ol class="steps">
+          <li>
+            <svg viewBox="0 0 76 60" aria-hidden="true">
+              <rect class="hand" x="12" y="26" width="26" height="28" rx="9" />
+              <rect class="hand" x="30" y="26" width="38" height="11" rx="5.5" />
+              <rect class="thumb" x="13" y="5" width="11" height="28" rx="5.5" transform="rotate(-10 18 30)" />
+            </svg>
+            <h3><em>1</em> Буу хэлбэр</h3>
+            <p>Долоовор хуруугаа тэнийлгэж, эрхий хуруугаа дээш өргө.</p>
+          </li>
+          <li>
+            <svg viewBox="0 0 76 60" aria-hidden="true">
+              <rect class="hand" x="6" y="30" width="20" height="22" rx="7" />
+              <rect class="hand" x="20" y="30" width="28" height="9" rx="4.5" />
+              <rect class="thumb" x="7" y="14" width="9" height="22" rx="4.5" transform="rotate(-10 11 33)" />
+              <g class="sight">
+                <circle cx="61" cy="20" r="10" />
+                <path d="M61 5v8M61 27v8M46 20h8M68 20h8" />
+              </g>
+              <path class="move" d="M50 34l5-6M50 34l-1 8" />
+            </svg>
+            <h3><em>2</em> Онил</h3>
+            <p>Хараа долоовор хурууны үзүүрийг шууд дагана. Камерын цонхон дээрх тасархай хүрээ нь дэлгэц: үзүүр хүрээний ирмэгт хүрэхэд хараа дэлгэцийн ирмэгт хүрнэ. Бугуйгаа эргүүлэхэд л хангалттай.</p>
+          </li>
+          <li>
+            <svg viewBox="0 0 76 60" aria-hidden="true">
+              <rect class="hand" x="8" y="26" width="26" height="28" rx="9" />
+              <rect class="hand" x="26" y="26" width="34" height="11" rx="5.5" />
+              <rect class="thumb" x="12" y="17" width="28" height="11" rx="5.5" />
+              <path class="burst" d="M65 31h9M63 22l7-6M63 41l7 6" />
+            </svg>
+            <h3><em>3</em> Бууд</h3>
+            <p>Эрхий хуруугаа бага зэрэг доош хөдөлгөхөд л буудна. Камерын цонхны баруун ирмэгийн ногоон багана дүүрэхэд буудна. Дахин буудахдаа өргөөд дар.</p>
+          </li>
+        </ol>
+
+        <div class="actions">
+          <button id="btn-camera" class="btn primary" type="button">Камер асаах</button>
+          <button id="btn-start" class="btn primary" type="button" data-shoot hidden>Эхлэх</button>
+          <button id="btn-mouse" class="btn ghost" type="button">Хулганаар тоглох</button>
+        </div>
+        <p id="menu-status" class="status">Тоглохын тулд камераа асаана уу. Дүрс зөвхөн таны төхөөрөмж дээр боловсруулагдана.</p>
+        <p class="foot">
+          <span>Space — эхлэх · P — түр зогсоох · M — дуу · C — хараа төвлөрүүлэх</span>
+          <span>Дээд оноо: <b id="menu-best">0</b></span>
+        </p>
+      </div>
+    </section>
+
+    <!-- Pause -->
+    <section id="pause" class="screen" hidden>
+      <div class="panel small">
+        <p class="eyebrow">P эсвэл Esc</p>
+        <h2>Түр зогслоо</h2>
+        <div class="actions">
+          <button id="btn-resume" class="btn primary" type="button" data-shoot>Үргэлжлүүлэх</button>
+          <button id="btn-quit" class="btn ghost" type="button" data-shoot>Цэс рүү</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Game over -->
+    <section id="over" class="screen" hidden>
+      <div class="panel small">
+        <p id="over-eyebrow" class="eyebrow">Тоглоом дууслаа</p>
+        <h2 id="over-score" class="big-score">0</h2>
+        <p class="best-line">Дээд оноо: <b id="over-best">0</b></p>
+        <dl class="stats">
+          <div><dt>Давалгаа</dt><dd id="st-wave">1</dd></div>
+          <div><dt>Устгасан</dt><dd id="st-kills">0</dd></div>
+          <div><dt>Оносон хувь</dt><dd id="st-acc">0%</dd></div>
+          <div><dt>Урт комбо</dt><dd id="st-combo">0</dd></div>
+        </dl>
+        <div class="actions">
+          <button id="btn-retry" class="btn primary" type="button" data-shoot>Дахин тоглох</button>
+          <button id="btn-menu" class="btn ghost" type="button" data-shoot>Цэс рүү</button>
+        </div>
+      </div>
+    </section>
+
+    <div id="crosshair" aria-hidden="true">
+      <svg viewBox="-32 -32 64 64">
+        <circle class="ring" r="19" />
+        <path class="ticks" d="M0-30v9M0 21v9M-30 0h9M21 0h9" />
+        <circle class="dot" r="2.6" />
+      </svg>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
