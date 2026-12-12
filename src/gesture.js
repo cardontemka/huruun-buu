@@ -147,21 +147,17 @@ export const DEFAULT_GESTURE_CONFIG = {
   // to fire.
   //
   // 1. The light trigger – a slight, quick twitch of the thumb, counted only while the hand is
-  // being tracked cleanly. Both readings together must fall a share (`lightFrac`) of the way
-  // from where the thumb has been resting to where it lands when pressed (`pressedA/B`, the
-  // readings of a thumb lying on the hand). So a thumb that leans forward, half lowered, needs
-  // only half the movement of one standing straight up – the same "slight press" for the
-  // player. The drop is never asked to be smaller than `lightMinDrop` or larger than
-  // `lightDrop` palm lengths (a full press from straight up is about 1.2; 0.17 is roughly a
-  // centimetre at the thumb tip). Smaller = lighter. `minLift: 99` switches it off.
-  lightFrac: 0.145,
+  // being tracked cleanly. Both readings together must fall by a share (`lightRel`) of their
+  // own resting level. Measured relative to the resting level on purpose: how far the tracker
+  // says a raised thumb is from the hand depends a lot on the view – about 2.0 for the two
+  // readings together when the hand is seen from the side or the front, but only about 1.0
+  // when the camera sees the back of the hand – while a full press is always roughly 60% of
+  // it. 0.085 is therefore about a seventh of the way down in any pose. The drop is never
+  // asked to be smaller than `lightMinDrop` or larger than `lightDrop` palm lengths.
+  // Smaller = lighter. `lightMinDrop: 99` switches the light trigger off.
+  lightRel: 0.085,
   lightMinDrop: 0.12,
   lightDrop: 0.17,
-  pressedA: 0.35,
-  pressedB: 0.5,
-  // The thumb must have some way left to travel: its two readings together at least this far
-  // above the pressed position. A thumb already lying on the hand cannot fire the light trigger.
-  minLift: 0.24,
   // The drop must stand clear of the tracker's own jitter: this many times the readings' recent
   // wander around their resting level...
   noiseFactor: 3.5,
@@ -177,11 +173,12 @@ export const DEFAULT_GESTURE_CONFIG = {
   lightHold: 2,
   // ...while the other fingers keep still (their readings changed by less than this many palm
   // lengths in the last `calmMs`) and the crosshair is not sweeping across the screen.
-  calmPose: 0.2,
+  calmPose: 0.25,
   calmMs: 260,
   lightMaxSpeed: 1, // screen-widths per second
   //
-  // 2. The firm trigger – always available, whatever the tracking is like: each reading is
+  // 2. The firm trigger – for a thumb that starts clearly raised it is available whatever the
+  // tracking is like: each reading is
   // compared with its peak of the last `triggerWindowMs`, and the shot fires when the two
   // fractions multiplied fall below `fireRatio` – the thumb about 40% of the way down.
   // Higher `fireRatio` = lighter (0.7 very light), lower = firmer (0.5).
@@ -190,9 +187,15 @@ export const DEFAULT_GESTURE_CONFIG = {
   // (a full press is about 1.1)...
   minDrop: 0.3,
   // ...starting from a thumb that was off the hand: `thumbReach` at least this much (about
-  // 1.1 fully raised, 0.85 half raised, 0.5 resting on the fingers). Stops the tracker's
-  // second thoughts about a resting thumb from counting as presses.
+  // 1.1 fully raised, 0.85 half raised, 0.5 resting on the fingers – seen from the side or the
+  // front). When the camera sees the back of the hand the tracker reports a raised thumb at
+  // only about 0.6, so a start below this level is accepted too, but only while the hand is
+  // steady (other fingers still, crosshair not sweeping) – that keeps the tracker's second
+  // thoughts about a resting thumb on a moving hand from counting as presses.
   minCocked: 0.7,
+  // After a shot a start from a low reading is not accepted again until the thumb has come
+  // back up (or this long has passed): a thumb that is being held down cannot fire twice.
+  lowLockMs: 1500,
   triggerWindowMs: 450,
   // After a shot the trigger is ready again as soon as the thumb has come part of the way back
   // up – or, failing that, after `rearmMs`, so it can never get stuck.
@@ -237,7 +240,17 @@ export class GestureInterpreter {
     this.held = 0;
     this.armed = true;
     this.fire = null;
+    this.lowLock = false;
     this.handedness = null;
+  }
+
+  /** Since the last shot, has the thumb come part of the way back up (by either reading)? */
+  _risen(a, b) {
+    const cfg = this.cfg, f = this.fire;
+    f.lowA = Math.min(f.lowA, a);
+    f.lowB = Math.min(f.lowB, b);
+    return a - f.lowA > Math.max(cfg.minRise, (f.peakA - f.lowA) * cfg.rearmFrac)
+      || b - f.lowB > Math.max(cfg.minRise, (f.peakB - f.lowB) * cfg.rearmFrac);
   }
 
   /** Call when no hand is visible in a frame. */
@@ -341,12 +354,24 @@ export class GestureInterpreter {
       this.win.push({ t: tMs, a, b });
       while (this.win.length > 1 && tMs - this.win[0].t > cfg.triggerWindowMs) this.win.shift();
 
+      // The light trigger, and a firm press that starts from a low reading, count only while
+      // the rest of the hand keeps still and the crosshair is not sweeping.
+      const steady = poseChange < cfg.calmPose && speed < cfg.lightMaxSpeed;
+      // Re-armed by the clock after a shot, the thumb may still be lying where it landed: until
+      // it has come back up, only a start from a clearly raised thumb counts.
+      if (this.lowLock && (this._risen(a, b) || tMs - this.fire.t > cfg.lowLockMs)) this.lowLock = false;
+      const lowOk = steady && !this.lowLock;
+
       // Firm trigger: against the peak of the window.
       let peakA = 0, peakB = 0;
       for (const w of this.win) { peakA = Math.max(peakA, w.a); peakB = Math.max(peakB, w.b); }
       const ra = a / (peakA || 1e-6), rb = b / (peakB || 1e-6);
-      const firm = peakB > cfg.minCocked && ra * rb < cfg.fireRatio && peakA - a + (peakB - b) > cfg.minDrop
-        && speed < cfg.maxFireSpeed;
+      const firmOk = speed < cfg.maxFireSpeed && (peakB > cfg.minCocked || lowOk);
+      const firm = firmOk && ra * rb < cfg.fireRatio && peakA - a + (peakB - b) > cfg.minDrop;
+      if (firmOk) {
+        // the firm trigger's progress: how much of its two conditions is met
+        press = clamp(Math.min((1 - ra * rb) / (1 - cfg.fireRatio), (peakA - a + (peakB - b)) / cfg.minDrop), 0, 1);
+      }
 
       // Light trigger: against where the thumb has been resting – the median of the window,
       // leaving out the newest two frames (they may already be part of the press).
@@ -355,8 +380,6 @@ export class GestureInterpreter {
       if (rest.length >= 5) {
         const restA = median(rest.map((w) => w.a)), restB = median(rest.map((w) => w.b));
         const da = restA - a, db = restB - b, drop = da + db;
-        // How far the resting thumb is above its pressed position = the travel it has left.
-        const lift = Math.max(0, restA - cfg.pressedA) + Math.max(0, restB - cfg.pressedB);
         // The tracker's own jitter around the resting level in the last second and a half
         // (frames from 130 ms ago and older, so a press does not hide behind its own start).
         const past = this.noise.filter((n) => tMs - n.t >= 130);
@@ -365,19 +388,13 @@ export class GestureInterpreter {
         // drop must also clearly beat the largest upward jump of the last moment.
         let jump = 0;
         for (const n of this.noise) if (tMs - n.t <= cfg.burstMs) jump = Math.max(jump, -n.v);
-        const need = Math.max(cfg.noiseFactor * jitter, cfg.burstFactor * jump, clamp(cfg.lightFrac * lift, cfg.lightMinDrop, cfg.lightDrop));
-        const steady = poseChange < cfg.calmPose && speed < cfg.lightMaxSpeed;
-        light = lift > cfg.minLift && drop > need
-          && da > cfg.lightShare * drop && db > cfg.lightShare * drop
-          && steady;
+        const need = Math.max(cfg.noiseFactor * jitter, cfg.burstFactor * jump, clamp(cfg.lightRel * (restA + restB), cfg.lightMinDrop, cfg.lightDrop));
+        const lightOk = steady && (restB > cfg.minCocked || !this.lowLock);
+        light = lightOk && drop > need && da > cfg.lightShare * drop && db > cfg.lightShare * drop;
         this.noise.push({ t: tMs, v: drop });
-        if (lift > cfg.minLift && steady) press = clamp(drop / need, 0, 1);
+        if (lightOk) press = Math.max(press, clamp(drop / need, 0, 1));
       }
       this.held = light ? this.held + 1 : 0;
-      if (peakB > cfg.minCocked && speed < cfg.maxFireSpeed) {
-        // the firm trigger's progress: how much of its two conditions is met
-        press = Math.max(press, clamp(Math.min((1 - ra * rb) / (1 - cfg.fireRatio), (peakA - a + (peakB - b)) / cfg.minDrop), 0, 1));
-      }
 
       if (firm || this.held >= cfg.lightHold) {
         fired = true;
@@ -389,13 +406,10 @@ export class GestureInterpreter {
       }
     } else {
       // Ready again once the thumb is on its way back up (either reading), or after a moment.
-      const f = this.fire;
-      f.lowA = Math.min(f.lowA, a);
-      f.lowB = Math.min(f.lowB, b);
-      const upA = a - f.lowA > Math.max(cfg.minRise, (f.peakA - f.lowA) * cfg.rearmFrac);
-      const upB = b - f.lowB > Math.max(cfg.minRise, (f.peakB - f.lowB) * cfg.rearmFrac);
-      if (upA || upB || tMs - f.t > cfg.rearmMs) {
+      const risen = this._risen(a, b);
+      if (risen || tMs - this.fire.t > cfg.rearmMs) {
         this.armed = true;
+        this.lowLock = !risen;
         this.win = [{ t: tMs, a, b }];
       }
     }

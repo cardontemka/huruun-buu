@@ -1,6 +1,7 @@
 // Unit tests for the gesture logic, using synthetic hand landmarks.
 // Run with: npm test
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { GestureInterpreter, thumbMetric, thumbReach } from '../src/gesture.js';
 
@@ -171,7 +172,7 @@ test('a thumb that leans forward, half lowered, fires on a slight press too', ()
     const frames = [...repeat(30, { thumb: rest }), ...press, ...press, ...press];
     assert.equal(fires(run(new GestureInterpreter(), frames)), 3, `resting at ${rest}`);
     // the firm trigger alone is deaf to these
-    assert.equal(fires(run(new GestureInterpreter({ minLift: 99 }), frames)), 0, `firm only, resting at ${rest}`);
+    assert.equal(fires(run(new GestureInterpreter({ lightMinDrop: 99 }), frames)), 0, `firm only, resting at ${rest}`);
   }
 });
 
@@ -199,7 +200,7 @@ test('the light trigger fires sooner than the firm one on an unhurried full pres
   // an unhurried press: all the way down in a third of a second
   const press = [...repeat(25, { thumb: 0.8 }), ...Array.from({ length: 10 }, (_, i) => ({ thumb: 0.8 - 0.05 * (i + 1) })), ...repeat(8, { thumb: 0.3 })];
   const at = (cfg) => run(new GestureInterpreter(cfg), press).findIndex((r) => r.fired);
-  const light = at({}), firm = at({ minLift: 99 });
+  const light = at({}), firm = at({ lightMinDrop: 99 });
   assert.ok(light > 0 && firm > 0 && light < firm, `light at frame ${light}, firm at frame ${firm}`);
 });
 
@@ -211,6 +212,31 @@ test('the trigger can never stay stuck: after any mishap it is ready again withi
   run(g, mishap);
   const press = [{ thumb: 0.6 }, { thumb: 0.42 }, ...repeat(6, { thumb: 0.3 })];
   assert.equal(fires(run(g, press, mishap.length * 33.3)), 1, 'a real press 0.8 s later must fire');
+});
+
+test('seen from the back of the hand – where the tracker reads a raised thumb as low – presses still fire', () => {
+  // a raised thumb reads 0.38 here instead of 0.8, a pressed one 0.08
+  assert.ok(thumbReach(hand({ thumb: 0.38 }).world) < 0.65);
+  const press = [{ thumb: 0.26 }, ...repeat(6, { thumb: 0.08 }), { thumb: 0.26 }, ...repeat(12, { thumb: 0.38 })];
+  const half = [{ thumb: 0.31 }, ...repeat(6, { thumb: 0.22 }), { thumb: 0.31 }, ...repeat(12, { thumb: 0.38 })];
+  const frames = [...repeat(30, { thumb: 0.38 }), ...press, ...press, ...half, ...half, ...press];
+  assert.equal(fires(run(new GestureInterpreter(), frames)), 5);
+});
+
+test('real recording, back of the hand toward the camera: the presses fire, the still second does not', () => {
+  const rec = JSON.parse(readFileSync(new URL('./fixtures/back-of-hand.json', import.meta.url)));
+  const P = (list) => list.map(([x, y, z]) => ({ x, y, z }));
+  const g = new GestureInterpreter();
+  const shots = [];
+  for (const f of rec.frames) {
+    if (!f.lm) { g.lost(); continue; }
+    if (g.update(P(f.lm), P(f.world), (f.i * 1000) / rec.fps, { handedness: f.hand }).fired) shots.push(f.i);
+  }
+  const during = shots.filter((i) => i >= 85 && i <= 245);
+  assert.ok(during.length >= 8, `presses between frames 85 and 245 that fired: ${during.join(' ')}`);
+  // one shot per press: never two within a quarter of a second
+  assert.ok(during.every((i, n) => n === 0 || i - during[n - 1] >= 6), during.join(' '));
+  assert.deepEqual(shots.filter((i) => i > 245 && i <= 272), [], 'thumb held still');
 });
 
 // ---- trigger: things that must NOT shoot -----------------------------------------------------
@@ -271,10 +297,16 @@ test('a leaning thumb at rest never fires: a minute of jitter and slow sway', ()
   }
 });
 
-test('a thumb lying on the hand has no travel left, so dips in its reading are not shots', () => {
-  const dip = [...repeat(6, { thumb: 0.2 }), ...repeat(25, { thumb: 0.36 })];
-  const frames = [...repeat(30, { thumb: 0.36 }), ...dip, ...dip, ...dip];
-  assert.equal(fires(run(new GestureInterpreter(), frames)), 0);
+test('a thumb held down after a shot cannot fire again until it has come back up', () => {
+  // back of the hand toward the camera: low readings throughout. Press, hold, and while it is
+  // held the reading dips further twice – the tracker's second thoughts, not presses
+  const dip = [...repeat(5, { thumb: 0.02 }), ...repeat(12, { thumb: 0.12 })];
+  const held = [...repeat(30, { thumb: 0.42 }), { thumb: 0.25 }, ...repeat(22, { thumb: 0.12 }), ...dip, ...dip];
+  const g = new GestureInterpreter();
+  assert.equal(fires(run(g, held)), 1);
+  // lifting the thumb makes it ready again
+  const again = [...repeat(12, { thumb: 0.42 }), { thumb: 0.25 }, ...repeat(8, { thumb: 0.12 })];
+  assert.equal(fires(run(g, again, held.length * 33.3)), 1);
 });
 
 test('a fit of the tracker – the thumb reading jumping up and down – is not a slight press', () => {
